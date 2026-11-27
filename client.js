@@ -48,6 +48,10 @@ window.__ModuleLoader__.load({
       nothingToUndo: '没有可撤销的替换',
       emptyClipboard: '剪贴板是空的',
       emptyFile: '文件是空的，没有可复制的原文',
+      confirmTitle: '用剪贴板替换整篇？',
+      confirmBody: '将用剪贴板内容覆盖「{name}」的全部 {n} 个字符，替换后可以撤销一步。',
+      cancel: '取消',
+      confirmReplace: '替换',
     }
 
     const en = {
@@ -67,6 +71,10 @@ window.__ModuleLoader__.load({
       nothingToUndo: 'Nothing to undo',
       emptyClipboard: 'The clipboard is empty',
       emptyFile: 'The file is empty, nothing to copy',
+      confirmTitle: 'Replace the whole file?',
+      confirmBody: 'The clipboard text overwrites all {n} characters of “{name}”. One undo step is kept.',
+      cancel: 'Cancel',
+      confirmReplace: 'Replace',
     }
 
     /**
@@ -189,7 +197,71 @@ window.__ModuleLoader__.load({
 }
 .dshdc-note[data-kind='ok'] { color: var(--dsw-alias-state-success-primary); }
 .dshdc-note[data-kind='error'] { color: var(--dsw-alias-state-error-primary); }
+.dshdc-scrim {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in oklab, var(--dsw-alias-bg-base) 55%, transparent);
+}
+.dshdc-dialog {
+  width: min(420px, calc(100vw - 48px)); padding: 18px 18px 14px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px color-mix(in oklab, var(--dsw-alias-label-primary) 18%, transparent);
+}
+.dshdc-dialog-title { margin: 0 0 8px; color: var(--dsw-alias-label-primary); font-size: 14px; font-weight: 600; }
+.dshdc-dialog-body { margin: 0 0 16px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; }
+.dshdc-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dshdc-action {
+  padding: 5px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px;
+  background: transparent; border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px; cursor: pointer;
+}
+.dshdc-action:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14)); }
+.dshdc-action:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dshdc-danger { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
 `
+
+    /**
+     * 整篇覆盖前的确认框：Escape 或点遮罩取消，Tab 在两个按钮间循环。
+     * @param {object} props - 文案、文件名、字符数与两个回调。
+     * @returns {import('react').ReactElement} 对话框。
+     */
+    function ReplaceConfirm({ t, fileName, chars, onCancel, onConfirm }) {
+      const cancelRef = React.useRef(null)
+      const confirmRef = React.useRef(null)
+      const cancel = React.useRef(onCancel)
+      cancel.current = onCancel
+      React.useEffect(() => {
+        if (cancelRef.current !== null) cancelRef.current.focus()
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            cancel.current()
+            return
+          }
+          if (event.key === 'Tab' && cancelRef.current !== null && confirmRef.current !== null) {
+            event.preventDefault()
+            const next = document.activeElement === cancelRef.current ? confirmRef.current : cancelRef.current
+            next.focus()
+          }
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => { document.removeEventListener('keydown', onKeyDown, true) }
+      }, [])
+      return h('div', {
+        className: 'dshdc-scrim',
+        'data-dshdc-scrim': 'true',
+        onMouseDown: (event) => { if (event.target === event.currentTarget) cancel.current() },
+      },
+      h('div', { className: 'dshdc-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dshdc-confirm-title' },
+        h('p', { className: 'dshdc-dialog-title', id: 'dshdc-confirm-title' }, t('confirmTitle')),
+        h('p', { className: 'dshdc-dialog-body' }, t('confirmBody', { name: fileName, n: chars })),
+        h('div', { className: 'dshdc-dialog-actions' },
+          h('button', { type: 'button', className: 'dshdc-action', ref: cancelRef, 'data-dshdc-action': 'cancel', onClick: () => { cancel.current() } }, t('cancel')),
+          h('button', { type: 'button', className: 'dshdc-action dshdc-danger', ref: confirmRef, 'data-dshdc-action': 'confirm', onClick: onConfirm }, t('confirmReplace'))))))
+    }
 
     /**
      * 三个按钮的本体。
@@ -209,6 +281,7 @@ window.__ModuleLoader__.load({
       const t = translate
       const [busy, setBusy] = React.useState(null)
       const [note, setNote] = React.useState(null)
+      const [pending, setPending] = React.useState(null)
       const timer = React.useRef(0)
 
       React.useEffect(() => () => clearTimeout(timer.current), [])
@@ -237,9 +310,19 @@ window.__ModuleLoader__.load({
           announce('error', t('emptyClipboard'))
           return
         }
-        const result = await call('replace', { path: absolutePath, text, sessionId })
-        announce('ok', t('replaced', { n: result.bytes ?? text.length }))
+        // 整篇覆盖是破坏性操作，先弹确认框；确认后才真正写入。
+        setPending({ text })
       })
+
+      const confirmPaste = () => {
+        if (pending === null) return
+        const text = pending.text
+        setPending(null)
+        void guard('paste', async () => {
+          const result = await call('replace', { path: absolutePath, text, sessionId })
+          announce('ok', t('replaced', { n: result.bytes ?? text.length }))
+        })
+      }
 
       const copy = () => guard('copy', async () => {
         const result = await call('read', { path: absolutePath })
@@ -283,7 +366,15 @@ window.__ModuleLoader__.load({
             note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
             button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
             button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
-            button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))))
+            button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))),
+        pending !== null && h(ReplaceConfirm, {
+          key: 'confirm',
+          t,
+          fileName: absolutePath.split(/[\\/]/).pop() ?? absolutePath,
+          chars: pending.text.length,
+          onCancel: () => { setPending(null) },
+          onConfirm: confirmPaste,
+        }))
     }
 
     return {
