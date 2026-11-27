@@ -156,11 +156,14 @@ window.__ModuleLoader__.load({
 
     /** 组件级样式：跟随宿主主题 token，卸载即移除。 */
     const styles = `
-/* 我们自己的三个按钮浮动在文章右上角；工具栏自带的控件位置与间距一律不动。 */
+/* 零宽锚点：在工具栏里不占任何横向空间，原生控件的位置与间距保持原样。 */
+.dshdc-anchor { position: relative; flex: none; width: 0; height: 0; }
+/* 浮动条：从锚点向右下落到文章右上角，宽度向左生长。 */
 .dshdc-tools {
-  position: relative; z-index: 2; transform: translateY(60px);
+  position: absolute; top: 0; right: 0; z-index: 2;
+  transform: translateY(46px);
   display: inline-flex; align-items: center; gap: 2px;
-  margin-right: 6px; padding: 1px 2px;
+  padding: 1px 2px; white-space: nowrap;
   background: var(--dsw-alias-bg-layer-1);
   border: 0.5px solid var(--dsw-alias-border-l1);
   border-radius: 8px;
@@ -275,11 +278,12 @@ window.__ModuleLoader__.load({
 
       return h(React.Fragment, null,
         h('style', { key: 'style' }, styles),
-        h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true' },
-          note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
-          button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
-          button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
-          button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo)))
+        h('span', { className: 'dshdc-anchor', 'data-dshdc-anchor': 'true' },
+          h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true' },
+            note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
+            button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
+            button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
+            button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))))
     }
 
     return {
