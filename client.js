@@ -156,7 +156,15 @@ window.__ModuleLoader__.load({
 
     /** 组件级样式：跟随宿主主题 token，卸载即移除。 */
     const styles = `
-.dshdc-tools { display: inline-flex; align-items: center; gap: 2px; }
+/* 我们自己的三个按钮浮动在文章右上角；工具栏自带的控件位置与间距一律不动。 */
+.dshdc-tools {
+  position: relative; z-index: 2; transform: translateY(60px);
+  display: inline-flex; align-items: center; gap: 2px;
+  margin-right: 6px; padding: 1px 2px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+}
 .dshdc-btn {
   display: inline-flex; flex: none; align-items: center; justify-content: center;
   width: 28px; height: 28px; padding: 6px;
