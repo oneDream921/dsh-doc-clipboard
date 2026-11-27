@@ -507,6 +507,7 @@ window.__ModuleLoader__.load({
   position: fixed; inset: 0; z-index: 60;
   display: flex; align-items: center; justify-content: center;
   background: color-mix(in oklab, var(--dsw-alias-bg-base) 55%, transparent);
+  pointer-events: auto;
 }
 .dshdc-dialog {
   width: min(420px, calc(100vw - 48px)); padding: 18px 18px 14px;
@@ -528,6 +529,36 @@ window.__ModuleLoader__.load({
 .dshdc-danger { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
 .dshdc-dialog-source { margin: -10px 0 16px; color: var(--dsw-alias-label-secondary); font-size: 11px; opacity: 0.75; }
 `
+
+    /**
+     * 确认框的跨组件状态：工具栏按钮负责打开，frame 级浮层负责渲染。
+     * 浮层注册在 shell.overlay —— 所有列之上、本身点击穿透的那一层，
+     * 所以弹窗不会再被右侧面板或滚动容器压住、裁掉。
+     */
+    const confirmStore = {
+      state: null,
+      listeners: new Set(),
+      emit() {
+        for (const listener of this.listeners) listener()
+      },
+      get() {
+        return this.state
+      },
+      subscribe(listener) {
+        this.listeners.add(listener)
+        return () => {
+          this.listeners.delete(listener)
+        }
+      },
+      open(next) {
+        this.state = next
+        this.emit()
+      },
+      close() {
+        this.state = null
+        this.emit()
+      },
+    }
 
     /**
      * 整篇覆盖前的确认框：Escape 或点遮罩取消，Tab 在两个按钮间循环。
@@ -589,7 +620,6 @@ window.__ModuleLoader__.load({
       const t = translate
       const [busy, setBusy] = React.useState(null)
       const [note, setNote] = React.useState(null)
-      const [pending, setPending] = React.useState(null)
       const [offset, setOffset] = React.useState(0)
       const anchorRef = React.useRef(null)
       const timer = React.useRef(0)
@@ -676,13 +706,16 @@ window.__ModuleLoader__.load({
           return
         }
         // 整篇覆盖是破坏性操作，先弹确认框；确认后才真正写入。
-        setPending({ text, source: markdown !== '' ? 'html' : 'text' })
+        confirmStore.open({
+          fileName: absolutePath.split(/[\\/]/).pop() ?? absolutePath,
+          chars: text.length,
+          source: markdown !== '' ? 'html' : 'text',
+          onCancel: () => { confirmStore.close() },
+          onConfirm: () => { confirmStore.close(); commitReplace(text) },
+        })
       })
 
-      const confirmPaste = () => {
-        if (pending === null) return
-        const text = pending.text
-        setPending(null)
+      const commitReplace = (text) => {
         void guard('paste', async () => {
           const result = await call('replace', { path: absolutePath, text, sessionId })
           announce('ok', t('replaced', { n: result.bytes ?? text.length }))
@@ -732,15 +765,7 @@ window.__ModuleLoader__.load({
             button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
             button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
             button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))),
-        pending !== null && h(ReplaceConfirm, {
-          key: 'confirm',
-          t,
-          fileName: absolutePath.split(/[\\/]/).pop() ?? absolutePath,
-          chars: pending.text.length,
-          source: pending.source,
-          onCancel: () => { setPending(null) },
-          onConfirm: confirmPaste,
-        }))
+)))
     }
 
     return {
@@ -752,11 +777,30 @@ window.__ModuleLoader__.load({
        */
       apply(ctx) {
         const translate = ctx.locale.bind(NS)
+        /**
+         * 浮层里的确认框；没有待确认操作时什么都不渲染。
+         * @returns {import('react').ReactElement | null} 浮层内容。
+         */
+        function ConfirmLayer() {
+          const state = React.useSyncExternalStore(
+            (listener) => confirmStore.subscribe(listener),
+            () => confirmStore.get(),
+            () => confirmStore.get(),
+          )
+          if (state === null) return null
+          return h(React.Fragment, null,
+            h('style', { key: 'style' }, styles),
+            h(ReplaceConfirm, { key: 'confirm', t: translate, ...state }))
+        }
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'doc-clipboard: dictionaries')
         ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register(
           { name: 'sidebar.right.tab.document.actions', id: 'doc-clipboard', order: 0 },
           (props) => Tools({ ...props, translate, locale: ctx.locale }),
         )), 'doc-clipboard: document actions')
+        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register(
+          { name: 'shell.overlay', id: 'doc-clipboard-dialog', order: 0 },
+          ConfirmLayer,
+        )), 'doc-clipboard: confirm layer')
       },
     }
   },
