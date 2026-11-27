@@ -281,8 +281,8 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dshdc-anchor', 'data-dshdc-anchor': 'true' },
           h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true' },
             note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
-            button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
             button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
+            button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
             button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))))
     }
 
