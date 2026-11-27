@@ -46,7 +46,7 @@
 Harness 的 `workspaceFiles` Remote 只提供读，没有写入入口，因此本插件：
 
 - **Host 半边**（`index.js`）用 `ctx.webServer.register` 注册 `/dsh-doc-clipboard/v1/*` 路由，通过 `ctx.fs.resolve` + `ctx.fs.writeText` 读写文件，并校验同源、`application/json` 请求体与工作区边界。
-- **Client 半边**（`client.js`）把三个按钮注册进 `sidebar.right.tab.document.actions` 插槽；插槽里只放一个 0×0 的锚点（负外边距抵消 flex gap），按钮组再以绝对定位从锚点落到正文右上角，因此对工具栏布局零影响。
+- **Client 半边**（`client.js`）把三个按钮注册进 `sidebar.right.tab.document.actions` 插槽；插槽里只放一个 0×0 的锚点（负外边距抵消 flex gap），按钮组再以绝对定位从锚点落到正文右上角，因此对工具栏布局零影响。浮动条会测量正文列的右边缘并随 `ResizeObserver` 同步右偏移，所以右侧文件栏展开或收起时，它和正文一起左右移动；测量不到正文列时退回贴右边。
 
 ## 安装
 
