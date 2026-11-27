@@ -615,7 +615,9 @@ window.__ModuleLoader__.load({
           }
           const anchorRect = anchor.getBoundingClientRect()
           const bodyRect = body.getBoundingClientRect()
-          const next = Math.max(0, Math.round(anchorRect.right - bodyRect.right))
+          // 让开正文的竖向滚动条，再留 8px 余量，避免压住滚动条。
+          const scrollbar = Math.max(0, (body.offsetWidth ?? 0) - (body.clientWidth ?? 0))
+          const next = Math.max(0, Math.round(anchorRect.right - bodyRect.right) + scrollbar + 8)
           setOffset((previous) => (previous === next ? previous : next))
         }
         let observedBody = null
