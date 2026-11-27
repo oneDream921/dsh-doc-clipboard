@@ -65,6 +65,10 @@ plugin_manager install_bundle <本仓库绝对路径>
 └── icon.svg              # 插件图标（自绘）
 ```
 
+## 贡献
+
+欢迎 issue 与 PR。提 PR 前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)：里面写了本地安装自测流程、代码约定（无第三方依赖、路由与路径围栏、主题 token）以及不接受哪些改动。
+
 ## 许可
 
 [MIT](LICENSE)
