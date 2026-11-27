@@ -260,7 +260,7 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dshdc-dialog-body' }, t('confirmBody', { name: fileName, n: chars })),
         h('div', { className: 'dshdc-dialog-actions' },
           h('button', { type: 'button', className: 'dshdc-action', ref: cancelRef, 'data-dshdc-action': 'cancel', onClick: () => { cancel.current() } }, t('cancel')),
-          h('button', { type: 'button', className: 'dshdc-action dshdc-danger', ref: confirmRef, 'data-dshdc-action': 'confirm', onClick: onConfirm }, t('confirmReplace'))))))
+          h('button', { type: 'button', className: 'dshdc-action dshdc-danger', ref: confirmRef, 'data-dshdc-action': 'confirm', onClick: onConfirm }, t('confirmReplace')))))
     }
 
     /**
