@@ -52,6 +52,8 @@ window.__ModuleLoader__.load({
       confirmBody: '将用剪贴板内容覆盖「{name}」的全部 {n} 个字符，替换后可以撤销一步。',
       cancel: '取消',
       confirmReplace: '替换',
+      sourceHtml: '来源：剪贴板富文本，已转换为 Markdown',
+      sourceText: '来源：剪贴板纯文本',
     }
 
     const en = {
@@ -75,6 +77,8 @@ window.__ModuleLoader__.load({
       confirmBody: 'The clipboard text overwrites all {n} characters of “{name}”. One undo step is kept.',
       cancel: 'Cancel',
       confirmReplace: 'Replace',
+      sourceHtml: 'Source: rich-text HTML, converted to Markdown',
+      sourceText: 'Source: plain text',
     }
 
     /**
@@ -116,16 +120,34 @@ window.__ModuleLoader__.load({
      */
     async function readClipboard() {
       const api = typeof navigator === 'object' && navigator !== null ? navigator.clipboard : undefined
+      // 页面能读到 HTML 时直接用（dsh web + 已授权）；桌面端会拒绝，走 Host。
+      if (api !== undefined && typeof api.read === 'function') {
+        try {
+          const items = await api.read()
+          let text = ''
+          let html = ''
+          for (const item of items) {
+            if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text()
+            else if (item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text()
+          }
+          if (html !== '' || text !== '') return { text, html }
+        } catch {
+          // 权限被拒或无 read()，继续走 Host。
+        }
+      }
       if (api !== undefined && typeof api.readText === 'function') {
         try {
           const text = await api.readText()
-          if (typeof text === 'string') return text
+          if (typeof text === 'string' && text !== '') return { text, html: '' }
         } catch {
-          // 桌面端权限策略会拒绝；交给 Host 兜底。
+          // 同上。
         }
       }
       const data = await call('clipboard', {})
-      return typeof data.text === 'string' ? data.text : ''
+      return {
+        text: typeof data.text === 'string' ? data.text : '',
+        html: typeof data.html === 'string' ? data.html : '',
+      }
     }
 
     /**
@@ -145,6 +167,290 @@ window.__ModuleLoader__.load({
         }
       }
       await call('copy', { path })
+    }
+
+    /** 只有这些后缀才把富文本转成 Markdown；其它文本文件保留纯文本，避免破坏代码。 */
+    const MARKDOWN_SUFFIXES = ['.md', '.markdown']
+    /** 没有任何可见内容的元素。 */
+    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'TITLE', 'HEAD'])
+    /** 只产生行内文本的元素。 */
+    const INLINE_TAGS = new Set([
+      'B', 'STRONG', 'I', 'EM', 'CODE', 'A', 'IMG', 'SPAN', 'BR', 'SUB', 'SUP',
+      'U', 'S', 'DEL', 'STRIKE', 'SMALL', 'MARK', 'ABBR', 'FONT', 'Q', 'CITE', 'TIME', 'LABEL',
+    ])
+
+    /**
+     * 目标文件是否是 Markdown（决定要不要做富文本转换）。
+     * @param {string} target - 绝对路径。
+     * @returns {boolean} 是否 Markdown。
+     */
+    function isMarkdownPath(target) {
+      const lower = String(target).toLowerCase()
+      return MARKDOWN_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+    }
+
+    /**
+     * 折叠空白：行内多空格合一，行首行尾空格去掉，连续空行压成一段。
+     * @param {string} text - 原始文本。
+     * @returns {string} 规整后的文本。
+     */
+    function tidy(text) {
+      return String(text)
+        .replace(/\u00a0/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/ *\n */g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+    }
+
+    /**
+     * 一个节点内的行内 Markdown。
+     * @param {Node} node - DOM 节点。
+     * @returns {string} 行内文本。
+     */
+    function inlineOf(node) {
+      if (node === null || node === undefined) return ''
+      if (node.nodeType === 3) {
+        return String(node.nodeValue ?? '').replace(/[\t\r\n]+/g, ' ').replace(/\u00a0/g, ' ')
+      }
+      if (node.nodeType !== 1) return ''
+      const tag = String(node.tagName ?? '').toUpperCase()
+      if (SKIP_TAGS.has(tag)) return ''
+      const children = () => Array.from(node.childNodes ?? []).map(inlineOf).join('')
+      switch (tag) {
+        case 'BR':
+          return '\n'
+        case 'STRONG':
+        case 'B': {
+          const inner = tidy(children())
+          return inner === '' ? '' : `**${inner}**`
+        }
+        case 'EM':
+        case 'I': {
+          const inner = tidy(children())
+          return inner === '' ? '' : `*${inner}*`
+        }
+        case 'DEL':
+        case 'S':
+        case 'STRIKE': {
+          const inner = tidy(children())
+          return inner === '' ? '' : `~~${inner}~~`
+        }
+        case 'CODE': {
+          const raw = String(node.textContent ?? '')
+          if (raw === '') return ''
+          if (!raw.includes('`')) return `\`${raw}\``
+          return '`` ' + raw + ' ``'
+        }
+        case 'A': {
+          const inner = tidy(children())
+          const href = String(node.getAttribute?.('href') ?? '')
+          return inner === '' ? '' : `[${inner}](${href})`
+        }
+        case 'IMG': {
+          const src = String(node.getAttribute?.('src') ?? '')
+          if (src === '') return ''
+          return `![${String(node.getAttribute?.('alt') ?? '')}](${src})`
+        }
+        case 'SPAN': {
+          const inner = children()
+          const bold = /font-weight:\s*(bold|[6-9]00)/i.test(String(node.getAttribute?.('style') ?? ''))
+          const trimmed = tidy(inner)
+          return bold && trimmed !== '' ? `**${trimmed}**` : inner
+        }
+        default:
+          return children()
+      }
+    }
+
+    /**
+     * 一组块级节点的 Markdown 片段。
+     * @param {Node} parent - 容器节点。
+     * @param {number} depth - 嵌套深度，列表缩进用。
+     * @returns {string[]} 每个块一段。
+     */
+    function blocksOf(parent, depth) {
+      const out = []
+      let buffer = ''
+      const flush = () => {
+        const text = tidy(buffer)
+        if (text !== '') out.push(text)
+        buffer = ''
+      }
+      for (const node of Array.from(parent.childNodes ?? [])) {
+        if (node.nodeType === 3) {
+          buffer += String(node.nodeValue ?? '').replace(/[\t\r\n]+/g, ' ').replace(/\u00a0/g, ' ')
+          continue
+        }
+        if (node.nodeType !== 1) continue
+        const tag = String(node.tagName ?? '').toUpperCase()
+        if (SKIP_TAGS.has(tag)) continue
+        if (INLINE_TAGS.has(tag)) {
+          buffer += inlineOf(node)
+          continue
+        }
+        flush()
+        const block = blockOf(node, depth, tag)
+        if (block !== '') out.push(block)
+      }
+      flush()
+      return out
+    }
+
+    /**
+     * 单个块级节点的 Markdown。
+     * @param {Node} node - 块级节点。
+     * @param {number} depth - 嵌套深度。
+     * @param {string} tag - 已归一化的标签名。
+     * @returns {string} 该块的 Markdown；空块返回空串。
+     */
+    function blockOf(node, depth, tag) {
+      const heading = /^H([1-6])$/.exec(tag)
+      if (heading !== null) {
+        const text = tidy(Array.from(node.childNodes ?? []).map(inlineOf).join(''))
+        return text === '' ? '' : `${'#'.repeat(Number(heading[1]))} ${text}`
+      }
+      switch (tag) {
+        case 'P': {
+          const text = tidy(Array.from(node.childNodes ?? []).map(inlineOf).join(''))
+          return text
+        }
+        case 'UL':
+          return listOf(node, depth, false)
+        case 'OL':
+          return listOf(node, depth, true)
+        case 'BLOCKQUOTE': {
+          const inner = blocksOf(node, depth).join('\n\n')
+          if (inner === '') return ''
+          return inner.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n')
+        }
+        case 'PRE':
+          return fenceOf(node)
+        case 'HR':
+          return '---'
+        case 'TABLE':
+          return tableOf(node)
+        case 'IMG':
+          return inlineOf(node)
+        default:
+          return blocksOf(node, depth).join('\n\n')
+      }
+    }
+
+    /**
+     * 列表（含嵌套）的 Markdown。
+     * @param {Node} node - UL/OL 节点。
+     * @param {number} depth - 嵌套深度。
+     * @param {boolean} ordered - 是否有序列表。
+     * @returns {string} 列表 Markdown。
+     */
+    function listOf(node, depth, ordered) {
+      const items = []
+      let index = ordered ? Number(node.getAttribute?.('start') ?? 1) || 1 : 1
+      for (const child of Array.from(node.children ?? [])) {
+        if (String(child.tagName ?? '').toUpperCase() !== 'LI') continue
+        const marker = ordered ? `${index}. ` : '- '
+        index += 1
+        const parts = []
+        const nested = []
+        let buffer = ''
+        const flush = () => {
+          const text = tidy(buffer)
+          if (text !== '') parts.push(text)
+          buffer = ''
+        }
+        for (const inner of Array.from(child.childNodes ?? [])) {
+          if (inner.nodeType === 1) {
+            const innerTag = String(inner.tagName ?? '').toUpperCase()
+            if (innerTag === 'UL' || innerTag === 'OL') {
+              flush()
+              const block = listOf(inner, depth + 1, innerTag === 'OL')
+              if (block !== '') nested.push(block)
+              continue
+            }
+            if (INLINE_TAGS.has(innerTag)) {
+              buffer += inlineOf(inner)
+              continue
+            }
+            flush()
+            const block = blockOf(inner, depth + 1, innerTag)
+            if (block !== '') parts.push(block)
+            continue
+          }
+          buffer += String(inner.nodeValue ?? '').replace(/[\t\r\n]+/g, ' ').replace(/\u00a0/g, ' ')
+        }
+        flush()
+        const first = parts.shift() ?? ''
+        const lines = [`${marker}${first}`]
+        for (const more of parts) {
+          for (const line of more.split('\n')) lines.push(' '.repeat(marker.length) + line)
+        }
+        for (const block of nested) {
+          for (const line of block.split('\n')) lines.push(' '.repeat(marker.length) + line)
+        }
+        items.push(lines.join('\n'))
+      }
+      return items.join('\n')
+    }
+
+    /**
+     * 代码块：识别 ``` 围栏与 language- 语言标记。
+     * @param {Node} node - PRE 节点。
+     * @returns {string} 围栏代码块。
+     */
+    function fenceOf(node) {
+      const code = node.querySelector?.('code') ?? null
+      const raw = String(code !== null ? code.textContent : node.textContent ?? '')
+      const className = String((code !== null ? code.className : '') || node.className || '')
+      const language = (className.match(/language-([\w#+.-]+)/) ?? [])[1] ?? ''
+      const body = raw.replace(/^\n+/, '').replace(/\s+$/, '')
+      if (body === '') return ''
+      const fence = body.includes('```') ? '````' : '```'
+      return `${fence}${language}\n${body}\n${fence}`
+    }
+
+    /**
+     * 表格：转成 GFM 表格；没有表头时把首行当表头（Markdown 语法要求）。
+     * @param {Node} node - TABLE 节点。
+     * @returns {string} 表格 Markdown。
+     */
+    function tableOf(node) {
+      const rows = []
+      for (const row of Array.from(node.querySelectorAll?.('tr') ?? [])) {
+        const cells = []
+        for (const cell of Array.from(row.children ?? [])) {
+          const cellTag = String(cell.tagName ?? '').toUpperCase()
+          if (cellTag !== 'TH' && cellTag !== 'TD') continue
+          const text = tidy(Array.from(cell.childNodes ?? []).map(inlineOf).join('')).replace(/\|/g, '\\|')
+          cells.push(text === '' ? ' ' : text)
+        }
+        if (cells.length > 0) rows.push(cells)
+      }
+      if (rows.length === 0) return ''
+      const width = rows.reduce((max, row) => Math.max(max, row.length), 0)
+      const pad = (row) => Array.from({ length: width }, (_, position) => row[position] ?? ' ')
+      const head = pad(rows[0])
+      const lines = [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`]
+      for (const row of rows.slice(1)) lines.push(`| ${pad(row).join(' | ')} |`)
+      return lines.join('\n')
+    }
+
+    /**
+     * 把剪贴板里的富文本 HTML 转成 Markdown（类似 Typora 的粘贴）。
+     * 未知标签递归取内容，保证不会整段丢失。
+     * @param {string} html - 剪贴板 HTML。
+     * @returns {string} Markdown；为空或解析失败时返回空串。
+     */
+    function htmlToMarkdown(html) {
+      let body
+      try {
+        body = new DOMParser().parseFromString(html, 'text/html').body
+      } catch {
+        return ''
+      }
+      if (body === null || body === undefined) return ''
+      const text = blocksOf(body, 0).join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+      return text === '' ? '' : `${text}\n`
     }
 
     /** 复制到剪贴板 / 撤销 / 粘贴 三个图标，统一 15×15 线稿风格。 */
@@ -220,6 +526,7 @@ window.__ModuleLoader__.load({
 .dshdc-action:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14)); }
 .dshdc-action:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .dshdc-danger { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
+.dshdc-dialog-source { margin: -10px 0 16px; color: var(--dsw-alias-label-secondary); font-size: 11px; opacity: 0.75; }
 `
 
     /**
@@ -227,7 +534,7 @@ window.__ModuleLoader__.load({
      * @param {object} props - 文案、文件名、字符数与两个回调。
      * @returns {import('react').ReactElement} 对话框。
      */
-    function ReplaceConfirm({ t, fileName, chars, onCancel, onConfirm }) {
+    function ReplaceConfirm({ t, fileName, chars, source, onCancel, onConfirm }) {
       const cancelRef = React.useRef(null)
       const confirmRef = React.useRef(null)
       const cancel = React.useRef(onCancel)
@@ -258,6 +565,7 @@ window.__ModuleLoader__.load({
       h('div', { className: 'dshdc-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dshdc-confirm-title' },
         h('p', { className: 'dshdc-dialog-title', id: 'dshdc-confirm-title' }, t('confirmTitle')),
         h('p', { className: 'dshdc-dialog-body' }, t('confirmBody', { name: fileName, n: chars })),
+        h('p', { className: 'dshdc-dialog-source' }, t(source === 'html' ? 'sourceHtml' : 'sourceText')),
         h('div', { className: 'dshdc-dialog-actions' },
           h('button', { type: 'button', className: 'dshdc-action', ref: cancelRef, 'data-dshdc-action': 'cancel', onClick: () => { cancel.current() } }, t('cancel')),
           h('button', { type: 'button', className: 'dshdc-action dshdc-danger', ref: confirmRef, 'data-dshdc-action': 'confirm', onClick: onConfirm }, t('confirmReplace')))))
@@ -305,13 +613,23 @@ window.__ModuleLoader__.load({
       }
 
       const paste = () => guard('paste', async () => {
-        const text = await readClipboard()
+        const clip = await readClipboard()
+        // 像 Typora 一样：Markdown 文件优先吃富文本 HTML，转成 Markdown 再写入。
+        let markdown = ''
+        if (clip.html !== '' && isMarkdownPath(absolutePath)) {
+          try {
+            markdown = htmlToMarkdown(clip.html)
+          } catch {
+            markdown = ''
+          }
+        }
+        const text = markdown !== '' ? markdown : clip.text
         if (text.length === 0) {
           announce('error', t('emptyClipboard'))
           return
         }
         // 整篇覆盖是破坏性操作，先弹确认框；确认后才真正写入。
-        setPending({ text })
+        setPending({ text, source: markdown !== '' ? 'html' : 'text' })
       })
 
       const confirmPaste = () => {
@@ -372,6 +690,7 @@ window.__ModuleLoader__.load({
           t,
           fileName: absolutePath.split(/[\\/]/).pop() ?? absolutePath,
           chars: pending.text.length,
+          source: pending.source,
           onCancel: () => { setPending(null) },
           onConfirm: confirmPaste,
         }))

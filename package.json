@@ -1,6 +1,6 @@
 {
   "name": "dsh-doc-clipboard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "文档预览工具栏的三个按钮：用剪贴板全文替换当前文件、把当前文件原文复制到剪贴板、撤销上一次替换。",
   "type": "module",

@@ -294,6 +294,36 @@ async function readClipboard() {
   throw new RequestError(501, 'CLIPBOARD_UNAVAILABLE', `读不到系统剪贴板：${lastError instanceof Error ? lastError.message : '缺少可用工具'}`)
 }
 
+/** 通过 JXA 读取 NSPasteboard 的 public.html；没有该类型时返回空串。 */
+const JXA_READ_HTML = [
+  "ObjC.import('AppKit');",
+  "var d = $.NSPasteboard.generalPasteboard.dataForType('public.html');",
+  "if (d.isNil()) ''",
+  "else {",
+  "  var s = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);",
+  "  s.isNil() ? '' : ObjC.unwrap(s)",
+  "}",
+].join("\n")
+
+/**
+ * 读剪贴板里的富文本 HTML。目前只有 macOS 支持；其它平台返回空串。
+ * @returns {Promise<string>} HTML 源串，没有富文本时为空串。
+ */
+async function readClipboardHtml() {
+  if (process.platform !== 'darwin') return ''
+  try {
+    const result = await run('osascript', ['-l', 'JavaScript', '-e', JXA_READ_HTML], {
+      maxBuffer: MAX_CLIPBOARD_BYTES,
+      encoding: 'utf8',
+      env: CLIPBOARD_ENV,
+    })
+    return result.stdout.replace(/\r?\n$/, '')
+  } catch {
+    // osascript 不可用或被拒时当作没有富文本，由纯文本兜底。
+    return ''
+  }
+}
+
 /**
  * 写系统剪贴板文本（页面侧写入失败时的兜底）。
  * @param {string} text - 要写入的文本。
@@ -370,7 +400,7 @@ function route(ctx, name, method, operation) {
 export function apply(ctx) {
   ctx.effect(() => {
     const disposers = [
-      route(ctx, 'status', 'GET', async () => ({ version: '0.2.0' })),
+      route(ctx, 'status', 'GET', async () => ({ version: '0.2.1' })),
 
       /** 读整个文件原文，供「复制到剪贴板」使用。读取不写盘，允许工作区外的文件。 */
       route(ctx, 'read', 'POST', async (body) => {
@@ -430,7 +460,9 @@ export function apply(ctx) {
         if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
           throw new RequestError(413, 'CLIPBOARD_TOO_LARGE', '剪贴板内容超过 8 MiB，暂不支持')
         }
-        return { text }
+        const rich = await readClipboardHtml()
+        const html = Buffer.byteLength(rich, 'utf8') > MAX_TEXT_BYTES ? '' : rich
+        return { text, html }
       }),
 
       /** 写系统剪贴板：页面 API 不可用时的回退路径。 */
