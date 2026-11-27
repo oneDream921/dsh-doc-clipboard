@@ -200,12 +200,12 @@ window.__ModuleLoader__.load({
       const [note, setNote] = React.useState(null)
       const timer = React.useRef(0)
 
-      React.useEffect(() => () => window.clearTimeout(timer.current), [])
+      React.useEffect(() => () => clearTimeout(timer.current), [])
 
       const announce = (kind, text) => {
         setNote({ kind, text })
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(() => setNote(null), NOTE_MS)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setNote(null), NOTE_MS)
       }
 
       const guard = async (name, work) => {
