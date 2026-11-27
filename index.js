@@ -20,6 +20,15 @@ import path from 'node:path'
 
 const run = promisify(execFile)
 
+/**
+ * 剪贴板子进程的环境。macOS 的 pbcopy/pbpaste 按进程 locale 编解码：由 App 启动
+ * 的进程通常没有 LANG，此时非 ASCII 文本会被静默丢掉（写进去是空的、读出来是
+ * 空串或乱码），所以这里显式指定 UTF-8 locale。
+ */
+const CLIPBOARD_ENV = process.platform === 'darwin'
+  ? { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' }
+  : process.env
+
 /** 需要的 Host 服务：Web 服务（注册路由）与文件系统（读写当前文件）。 */
 export const inject = ['webServer', 'fs']
 
@@ -237,7 +246,7 @@ function writeFailure(error) {
  */
 function pipeToClipboard(command, args, text) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'pipe'] })
+    const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'pipe'], env: CLIPBOARD_ENV })
     let stderr = ''
     child.on('error', reject)
     child.stderr.setEncoding('utf8')
@@ -260,8 +269,12 @@ function pipeToClipboard(command, args, text) {
  * @returns {Promise<string>} 剪贴板文本。
  */
 async function readClipboard() {
-  const options = { maxBuffer: MAX_CLIPBOARD_BYTES, encoding: 'utf8' }
-  if (process.platform === 'darwin') return (await run('pbpaste', [], options)).stdout
+  const options = { maxBuffer: MAX_CLIPBOARD_BYTES, encoding: 'utf8', env: CLIPBOARD_ENV }
+  if (process.platform === 'darwin') {
+    // 按字节读、自己按 UTF-8 解码，避免 pbpaste 受 locale 影响。
+    const result = await run('pbpaste', [], { ...options, encoding: 'buffer' })
+    return result.stdout.toString('utf8')
+  }
   if (process.platform === 'win32') {
     return (await run('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard', '-Raw'], options)).stdout
   }
@@ -357,7 +370,7 @@ function route(ctx, name, method, operation) {
 export function apply(ctx) {
   ctx.effect(() => {
     const disposers = [
-      route(ctx, 'status', 'GET', async () => ({ version: '0.1.1' })),
+      route(ctx, 'status', 'GET', async () => ({ version: '0.1.3' })),
 
       /** 读整个文件原文，供「复制到剪贴板」使用。读取不写盘，允许工作区外的文件。 */
       route(ctx, 'read', 'POST', async (body) => {
