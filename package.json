@@ -1,0 +1,30 @@
+{
+  "name": "dsh-doc-clipboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "文档预览工具栏的三个按钮：用剪贴板全文替换当前文件、把当前文件原文复制到剪贴板、撤销上一次替换。",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

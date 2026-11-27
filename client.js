@@ -1,0 +1,294 @@
+/**
+ * dsh-doc-clipboard 的 Client 半边。
+ *
+ * 在文档预览标签页的工具栏（`sidebar.right.tab.document.actions`）里追加三个按钮：
+ *   1. 粘贴进文件：读剪贴板文本，整篇替换当前文件；
+ *   2. 复制原文：把当前文件磁盘上的原文写入剪贴板；
+ *   3. 撤销：把该文件还原成上一次替换前的内容（只保留一步）。
+ *
+ * 这里不直接碰文件系统：所有读写都走 Host 半边的本机路由，因为 Harness 的
+ * 文件 Remote 只有读、没有写。剪贴板优先用页面 API（dsh web 场景），
+ * 被权限拒绝时回退到 Host 的系统剪贴板命令（Desktop 场景）。
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-doc-clipboard',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    /** 文案命名空间，与 locale 注册保持一致。 */
+    const NS = 'docClipboard'
+    /** 路由基地址，与 index.js 的 PREFIX 保持一致。 */
+    const ROUTE = 'dsh-doc-clipboard/v1/'
+    /** 提示条保留时长。 */
+    const NOTE_MS = 4000
+
+    /** 明确是二进制/富文档的后缀：这些文件不给这三个按钮。 */
+    const BINARY_SUFFIXES = [
+      '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif',
+      '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+      '.zip', '.gz', '.tar', '.7z', '.rar', '.dmg', '.pkg', '.exe', '.app',
+      '.mp3', '.wav', '.flac', '.mp4', '.mov', '.webm', '.woff', '.woff2', '.ttf', '.otf', '.wasm',
+    ]
+
+    const zh = {
+      paste: '用剪贴板替换整篇',
+      pasteHint: '读剪贴板全文，替换当前文件的全部内容（可用右侧按钮撤销一步）',
+      copy: '复制原文到剪贴板',
+      copyHint: '把当前文件磁盘上的原文写入剪贴板',
+      undo: '撤销上一次替换',
+      undoHint: '把文件还原成上一次替换之前的内容（只保留一步）',
+      replacing: '正在替换…',
+      copying: '正在复制…',
+      undoing: '正在撤销…',
+      replaced: '已替换整篇（{n} 字符）',
+      copied: '已复制原文（{n} 字符）',
+      undone: '已撤销上一次替换',
+      undoneChanged: '已撤销；文件在替换后被改过，以撤销结果为准',
+      nothingToUndo: '没有可撤销的替换',
+      emptyClipboard: '剪贴板是空的',
+      emptyFile: '文件是空的，没有可复制的原文',
+    }
+
+    const en = {
+      paste: 'Replace file with clipboard',
+      pasteHint: 'Read the whole clipboard text and replace this file (one-step undo available)',
+      copy: 'Copy file text to clipboard',
+      copyHint: 'Copy this file’s text from disk to the clipboard',
+      undo: 'Undo last replace',
+      undoHint: 'Restore the content from before the last replace (single step)',
+      replacing: 'Replacing…',
+      copying: 'Copying…',
+      undoing: 'Restoring…',
+      replaced: 'Replaced ({n} characters)',
+      copied: 'Copied ({n} characters)',
+      undone: 'Restored the previous content',
+      undoneChanged: 'Restored; the file changed afterwards, so this value wins',
+      nothingToUndo: 'Nothing to undo',
+      emptyClipboard: 'The clipboard is empty',
+      emptyFile: 'The file is empty, nothing to copy',
+    }
+
+    /**
+     * 调一条 Host 路由；失败时抛出带用户可读文案的错误。
+     * @param {string} name - 路由名。
+     * @param {unknown} [body] - JSON 请求体；缺省为 GET。
+     * @returns {Promise<Record<string, any>>} 响应体。
+     */
+    async function call(name, body) {
+      const url = new URL(ROUTE + name, document.baseURI).pathname
+      const init = body === undefined
+        ? { method: 'GET', credentials: 'same-origin' }
+        : {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }
+      let response
+      try {
+        response = await fetch(url, init)
+      } catch (error) {
+        throw new Error(`连不上本机服务：${error instanceof Error ? error.message : String(error)}`)
+      }
+      let data = null
+      try {
+        data = await response.json()
+      } catch {
+        data = null
+      }
+      if (data === null) throw new Error(`服务返回了无法解析的响应（HTTP ${String(response.status)}）`)
+      if (data.ok !== true) throw new Error(typeof data.error === 'string' ? data.error : `请求失败（HTTP ${String(response.status)}）`)
+      return data
+    }
+
+    /**
+     * 读剪贴板：先试页面 API，被拒时回退到 Host 的系统剪贴板。
+     * @returns {Promise<string>} 剪贴板文本。
+     */
+    async function readClipboard() {
+      const api = typeof navigator === 'object' && navigator !== null ? navigator.clipboard : undefined
+      if (api !== undefined && typeof api.readText === 'function') {
+        try {
+          const text = await api.readText()
+          if (typeof text === 'string') return text
+        } catch {
+          // 桌面端权限策略会拒绝；交给 Host 兜底。
+        }
+      }
+      const data = await call('clipboard', {})
+      return typeof data.text === 'string' ? data.text : ''
+    }
+
+    /**
+     * 写剪贴板：先试页面 API，失败时回退到 Host 的系统剪贴板。
+     * @param {string} text - 要写入的文本。
+     * @param {string} path - 当前文件路径，Host 兜底时使用。
+     * @returns {Promise<void>} 写入完成。
+     */
+    async function writeClipboard(text, path) {
+      const api = typeof navigator === 'object' && navigator !== null ? navigator.clipboard : undefined
+      if (api !== undefined && typeof api.writeText === 'function') {
+        try {
+          await api.writeText(text)
+          return
+        } catch {
+          // 交给 Host 兜底。
+        }
+      }
+      await call('copy', { path })
+    }
+
+    /** 复制到剪贴板 / 撤销 / 粘贴 三个图标，统一 15×15 线稿风格。 */
+    const icons = {
+      paste: h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('rect', { x: 3, y: 2.5, width: 6.5, height: 9, rx: 1.4 }),
+        h('path', { d: 'M11.8 5.2v4.1' }),
+        h('path', { d: 'M10.2 7.9l1.6 1.6 1.6-1.6' }),
+        h('path', { d: 'M11.8 13.6v-2.4' })),
+      copy: h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('rect', { x: 2.2, y: 2.2, width: 8, height: 8, rx: 1.4 }),
+        h('path', { d: 'M5.8 13.8h6.6a1.4 1.4 0 0 0 1.4-1.4V5.8' })),
+      undo: h('svg', { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M4.2 6.4H9a3.4 3.4 0 0 1 0 6.8H6.2' }),
+        h('path', { d: 'M6.4 3.8L3.6 6.4l2.8 2.6' })),
+    }
+
+    /** 组件级样式：跟随宿主主题 token，卸载即移除。 */
+    const styles = `
+.dshdc-tools { display: inline-flex; align-items: center; gap: 2px; }
+.dshdc-btn {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 6px;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1; background: transparent; border: none;
+  border-radius: var(--dsw-alias-radius-sm, 4px); cursor: pointer;
+}
+.dshdc-btn svg { width: 15px; height: 15px; }
+.dshdc-btn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+.dshdc-btn:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active, rgba(127, 127, 127, 0.22)); }
+.dshdc-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dshdc-btn:disabled { cursor: progress; opacity: 0.45; }
+.dshdc-note {
+  max-width: 220px; margin-right: 6px; overflow: hidden;
+  color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; text-overflow: ellipsis;
+}
+.dshdc-note[data-kind='ok'] { color: var(--dsw-alias-state-success-primary); }
+.dshdc-note[data-kind='error'] { color: var(--dsw-alias-state-error-primary); }
+`
+
+    /**
+     * 三个按钮的本体。
+     * @param {object} props - 插槽属性（标准 props + owner props）。
+     * @param {string} props.absolutePath - 当前预览文件的绝对路径。
+     * @param {(key: string, params?: Record<string, unknown>) => string} translate - 当前区域语言的翻译函数。
+     * @param {{ subscribe(fn: () => void): () => void, getSnapshot(): { active: string } }} locale - 语言服务。
+     * @returns {import('react').ReactElement} 工具栏内容。
+     */
+    function Tools({ absolutePath, translate, locale }) {
+      // 语言切换后重绘；bind 出来的 translate 每次调用都读当前语言。
+      React.useSyncExternalStore(
+        (subscribe) => locale.subscribe(subscribe),
+        () => locale.getSnapshot().active,
+        () => locale.getSnapshot().active,
+      )
+      const t = translate
+      const [busy, setBusy] = React.useState(null)
+      const [note, setNote] = React.useState(null)
+      const timer = React.useRef(0)
+
+      React.useEffect(() => () => window.clearTimeout(timer.current), [])
+
+      const announce = (kind, text) => {
+        setNote({ kind, text })
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => setNote(null), NOTE_MS)
+      }
+
+      const guard = async (name, work) => {
+        if (busy !== null) return
+        setBusy(name)
+        try {
+          await work()
+        } catch (error) {
+          announce('error', error instanceof Error ? error.message : String(error))
+        } finally {
+          setBusy(null)
+        }
+      }
+
+      const paste = () => guard('paste', async () => {
+        const text = await readClipboard()
+        if (text.length === 0) {
+          announce('error', t('emptyClipboard'))
+          return
+        }
+        const result = await call('replace', { path: absolutePath, text })
+        announce('ok', t('replaced', { n: result.bytes ?? text.length }))
+      })
+
+      const copy = () => guard('copy', async () => {
+        const result = await call('read', { path: absolutePath })
+        const text = typeof result.text === 'string' ? result.text : ''
+        if (text.length === 0) {
+          announce('error', t('emptyFile'))
+          return
+        }
+        await writeClipboard(text, absolutePath)
+        announce('ok', t('copied', { n: result.bytes ?? text.length }))
+      })
+
+      const undo = () => guard('undo', async () => {
+        const result = await call('undo', { path: absolutePath })
+        if (result.empty === true) {
+          announce('error', t('nothingToUndo'))
+          return
+        }
+        announce('ok', result.changedSince === true ? t('undoneChanged') : t('undone'))
+      })
+
+      if (typeof absolutePath !== 'string' || absolutePath === '') return null
+      const lower = absolutePath.toLowerCase()
+      if (BINARY_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return null
+
+      const button = (name, label, hint, onClick, icon) => h('button', {
+        type: 'button',
+        className: 'dshdc-btn',
+        title: hint,
+        'aria-label': label,
+        'aria-busy': busy === name,
+        disabled: busy !== null,
+        'data-dshdc': name,
+        onClick,
+      }, icon)
+
+      return h(React.Fragment, null,
+        h('style', { key: 'style' }, styles),
+        h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true' },
+          note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
+          button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
+          button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
+          button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo)))
+    }
+
+    return {
+      /** 需要的客户端服务：插槽，以及语言与语言注册。 */
+      inject: ['slots', 'locale'],
+      /**
+       * 注册字典与工具栏条目。
+       * @param {import('@deepseek-ai/cordis').Context} ctx - 客户端插件上下文。
+       */
+      apply(ctx) {
+        const translate = ctx.locale.bind(NS)
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'doc-clipboard: dictionaries')
+        ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register(
+          { name: 'sidebar.right.tab.document.actions', id: 'doc-clipboard', order: 0 },
+          (props) => Tools({ ...props, translate, locale: ctx.locale }),
+        )), 'doc-clipboard: document actions')
+      },
+    }
+  },
+})

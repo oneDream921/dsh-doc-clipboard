@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Document clipboard buttons",
+    "description": "Adds three buttons to the document preview toolbar: replace the whole file with the clipboard text, copy the file's text to the clipboard, and undo the last replace.",
+    "detail": "docs/DETAIL.md"
+  }
+}

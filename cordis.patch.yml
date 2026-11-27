@@ -1,0 +1,5 @@
+# dsh-doc-clipboard：文档预览工具栏的三个剪贴板按钮。
+# Host 半边注册本机路由，Client 半边把按钮画进 sidebar.right.tab.document.actions。
+- insert:
+    - id: doc-clipboard
+      name: dsh-doc-clipboard
