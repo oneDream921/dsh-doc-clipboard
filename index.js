@@ -10,7 +10,8 @@
  *
  * 安全约束：
  *   - 只接受同源请求（Desktop 下是 dsh-app://app），并要求 JSON 请求体；
- *   - 只允许写「已注册工作区目录」内的文件，工作区之外一律拒绝；
+ *   - 写入只允许落在「包含该文件的已注册工作区」内，并沿用该会话的沙箱模式
+ *     （会话是只读时照样拒绝写）；工作区之外一律拒绝；
  *   - 请求体与文本都有大小上限。
  */
 import { execFile, spawn } from 'node:child_process'
@@ -22,7 +23,7 @@ const run = promisify(execFile)
 /** 需要的 Host 服务：Web 服务（注册路由）与文件系统（读写当前文件）。 */
 export const inject = ['webServer', 'fs']
 
-/** 路由前缀，与 client.js 中的 BASE 保持一致。 */
+/** 路由前缀，与 client.js 中的 ROUTE 保持一致。 */
 const PREFIX = '/dsh-doc-clipboard/v1'
 /** 请求体上限。 */
 const MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -109,7 +110,7 @@ function originAllowed(req, webServer) {
 }
 
 /**
- * 收集允许写入的根目录：已注册的工作区加沙箱策略的兜底根。
+ * 收集已注册工作区根目录；注册表不可用时退回沙箱策略的兜底根。
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
  * @returns {string[]} 绝对路径列表。
  */
@@ -118,13 +119,15 @@ function workspaceRoots(ctx) {
   const registry = ctx.get('workspaceRegistry')
   if (registry !== undefined) {
     try {
-      for (const workspace of registry.list()) roots.add(workspace.path)
+      for (const workspace of registry.list()) roots.add(path.resolve(workspace.path))
     } catch {
       // 注册表尚未就绪时不因此拒绝服务，仍可用沙箱根。
     }
   }
-  const policy = ctx.get('sandboxPolicy')
-  if (policy !== undefined && typeof policy.workspaceRoot === 'string') roots.add(policy.workspaceRoot)
+  if (roots.size === 0) {
+    const policy = ctx.get('sandboxPolicy')
+    if (policy !== undefined && typeof policy.workspaceRoot === 'string') roots.add(path.resolve(policy.workspaceRoot))
+  }
   return [...roots]
 }
 
@@ -140,7 +143,7 @@ function within(child, parent) {
 }
 
 /**
- * 解析请求里的文件路径，并解析成可写的 FsTarget；工作区之外直接拒绝。
+ * 把请求里的路径解析成 FsTarget，并返回绝对路径。
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
  * @param {unknown} raw - 请求里的 path 字段。
  * @returns {Promise<{ target: { targetKey: string, displayPath: string }, absolutePath: string }>} 解析结果。
@@ -150,14 +153,49 @@ async function resolveTarget(ctx, raw) {
     throw new RequestError(400, 'NO_PATH', '缺少文件路径')
   }
   if (!path.isAbsolute(raw)) throw new RequestError(400, 'NOT_ABSOLUTE', '需要绝对路径')
-
   const target = await ctx.fs.resolve(raw)
-  const absolutePath = path.resolve(target.displayPath ?? raw)
-  const roots = workspaceRoots(ctx)
-  if (!roots.some((root) => within(absolutePath, path.resolve(root)))) {
+  return { target, absolutePath: path.resolve(target.displayPath ?? raw) }
+}
+
+/**
+ * 找到包含该文件的已注册工作区根；不在任何工作区内时拒绝写入。
+ * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
+ * @param {string} absolutePath - 目标文件绝对路径。
+ * @returns {string} 该文件所属的工作区根。
+ */
+function writableRoot(ctx, absolutePath) {
+  const root = workspaceRoots(ctx).find((candidate) => within(absolutePath, candidate))
+  if (root === undefined) {
     throw new RequestError(403, 'OUTSIDE_WORKSPACE', '这个文件不在已注册的工作区内，拒绝写入')
   }
-  return { target, absolutePath }
+  return root
+}
+
+/**
+ * 组装写入用的沙箱策略：模式沿用该会话（缺省 workspace-write），
+ * 工作区根取包含该文件的工作区，避免会话与文件分属不同目录时被误拒。
+ * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
+ * @param {string} root - 文件所属工作区根。
+ * @param {unknown} rawSessionId - 请求里的 sessionId。
+ * @returns {{ mode: string, workspaceRoot: string, sessionId?: string }} 策略对象。
+ */
+function writePolicy(ctx, root, rawSessionId) {
+  const sessionId = typeof rawSessionId === 'string' && rawSessionId !== '' ? rawSessionId : undefined
+  let mode = 'workspace-write'
+  const policyService = ctx.get('sandboxPolicy')
+  const sessionStore = ctx.get('sessions')
+  if (policyService !== undefined && sessionStore !== undefined && sessionId !== undefined) {
+    try {
+      const session = sessionStore.get(sessionId)
+      if (session !== undefined) mode = policyService.resolve({ session }).mode
+    } catch {
+      // 解析失败退回部署默认的 workspace-write。
+    }
+  }
+  if (mode === 'read-only') {
+    throw new RequestError(403, 'READ_ONLY_SESSION', '当前会话是只读模式，不能写文件')
+  }
+  return sessionId === undefined ? { mode, workspaceRoot: root } : { mode, workspaceRoot: root, sessionId }
 }
 
 /**
@@ -175,6 +213,19 @@ async function readCurrent(ctx, target) {
     throw new RequestError(413, 'FILE_TOO_LARGE', '文件超过 8 MiB，暂不支持')
   }
   return text
+}
+
+/**
+ * 把文件系统策略层的拒绝换成给用户看的话。
+ * @param {unknown} error - 原始错误。
+ * @returns {Error} 可回包的错误。
+ */
+function writeFailure(error) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (/file access denied/i.test(message)) {
+    return new RequestError(403, 'WRITE_DENIED', '写入被文件策略拒绝：当前会话可能是只读模式，或文件不属于该会话的工作区')
+  }
+  return error instanceof Error ? error : new Error(message)
 }
 
 /**
@@ -210,9 +261,7 @@ function pipeToClipboard(command, args, text) {
  */
 async function readClipboard() {
   const options = { maxBuffer: MAX_CLIPBOARD_BYTES, encoding: 'utf8' }
-  if (process.platform === 'darwin') {
-    return (await run('pbpaste', [], options)).stdout
-  }
+  if (process.platform === 'darwin') return (await run('pbpaste', [], options)).stdout
   if (process.platform === 'win32') {
     return (await run('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard', '-Raw'], options)).stdout
   }
@@ -262,7 +311,7 @@ async function writeClipboard(text) {
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
  * @param {string} name - 路由名。
  * @param {'GET' | 'POST'} method - 允许的方法。
- * @param {(body: Record<string, unknown>, req: import('node:http').IncomingMessage) => Promise<Record<string, unknown>>} operation - 业务处理。
+ * @param {(body: Record<string, unknown>) => Promise<Record<string, unknown>>} operation - 业务处理。
  * @returns {() => void} 注销函数。
  */
 function route(ctx, name, method, operation) {
@@ -289,7 +338,7 @@ function route(ctx, name, method, operation) {
           }
           body = await readJsonBody(req)
         }
-        const payload = await operation(body, req)
+        const payload = await operation(body)
         sendJson(res, 200, { ok: true, ...payload })
       } catch (error) {
         const status = error instanceof RequestError ? error.status : 500
@@ -302,15 +351,15 @@ function route(ctx, name, method, operation) {
 }
 
 /**
- * 插件主体：登记五条路由。
+ * 插件主体：登记六条路由。
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
  */
 export function apply(ctx) {
   ctx.effect(() => {
     const disposers = [
-      route(ctx, 'status', 'GET', async () => ({ version: '0.1.0' })),
+      route(ctx, 'status', 'GET', async () => ({ version: '0.1.1' })),
 
-      /** 读整个文件原文，供「复制到剪贴板」使用。 */
+      /** 读整个文件原文，供「复制到剪贴板」使用。读取不写盘，允许工作区外的文件。 */
       route(ctx, 'read', 'POST', async (body) => {
         const { target, absolutePath } = await resolveTarget(ctx, body.path)
         const text = await readCurrent(ctx, target)
@@ -325,8 +374,13 @@ export function apply(ctx) {
         if (Buffer.byteLength(body.text, 'utf8') > MAX_TEXT_BYTES) {
           throw new RequestError(413, 'TEXT_TOO_LARGE', '文本超过 8 MiB，暂不支持')
         }
+        const policy = writePolicy(ctx, writableRoot(ctx, absolutePath), body.sessionId)
         const before = await readCurrent(ctx, target)
-        await ctx.fs.writeText(target, body.text)
+        try {
+          await ctx.fs.writeText(target, body.text, undefined, undefined, policy)
+        } catch (error) {
+          throw writeFailure(error)
+        }
         lastWrite.set(absolutePath, { before, after: body.text, time: Date.now() })
         return {
           path: absolutePath,
@@ -340,12 +394,21 @@ export function apply(ctx) {
         const { target, absolutePath } = await resolveTarget(ctx, body.path)
         const entry = lastWrite.get(absolutePath)
         if (entry === undefined) return { empty: true }
+        const policy = writePolicy(ctx, writableRoot(ctx, absolutePath), body.sessionId)
         const current = await readCurrent(ctx, target)
         const changedSince = current !== entry.after
-        if (entry.before === null) await ctx.fs.deleteFile(target)
-        else await ctx.fs.writeText(target, entry.before)
+        try {
+          if (entry.before === null) await ctx.fs.deleteFile(target, undefined, undefined, policy)
+          else await ctx.fs.writeText(target, entry.before, undefined, undefined, policy)
+        } catch (error) {
+          throw writeFailure(error)
+        }
         lastWrite.delete(absolutePath)
-        return { restored: true, changedSince, bytes: entry.before === null ? 0 : Buffer.byteLength(entry.before, 'utf8') }
+        return {
+          restored: true,
+          changedSince,
+          bytes: entry.before === null ? 0 : Buffer.byteLength(entry.before, 'utf8'),
+        }
       }),
 
       /** 读系统剪贴板：页面 API 被拒时的回退路径。 */

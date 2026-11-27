@@ -188,7 +188,7 @@ window.__ModuleLoader__.load({
      * @param {{ subscribe(fn: () => void): () => void, getSnapshot(): { active: string } }} locale - 语言服务。
      * @returns {import('react').ReactElement} 工具栏内容。
      */
-    function Tools({ absolutePath, translate, locale }) {
+    function Tools({ absolutePath, sessionId, translate, locale }) {
       // 语言切换后重绘；bind 出来的 translate 每次调用都读当前语言。
       React.useSyncExternalStore(
         (subscribe) => locale.subscribe(subscribe),
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
           announce('error', t('emptyClipboard'))
           return
         }
-        const result = await call('replace', { path: absolutePath, text })
+        const result = await call('replace', { path: absolutePath, text, sessionId })
         announce('ok', t('replaced', { n: result.bytes ?? text.length }))
       })
 
@@ -242,7 +242,7 @@ window.__ModuleLoader__.load({
       })
 
       const undo = () => guard('undo', async () => {
-        const result = await call('undo', { path: absolutePath })
+        const result = await call('undo', { path: absolutePath, sessionId })
         if (result.empty === true) {
           announce('error', t('nothingToUndo'))
           return
