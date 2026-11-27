@@ -157,7 +157,7 @@ window.__ModuleLoader__.load({
     /** 组件级样式：跟随宿主主题 token，卸载即移除。 */
     const styles = `
 /* 零宽锚点：在工具栏里不占任何横向空间，原生控件的位置与间距保持原样。 */
-.dshdc-anchor { position: relative; flex: none; width: 0; height: 0; }
+.dshdc-anchor { position: relative; flex: none; width: 0; height: 0; margin: 0 -4px; }
 /* 浮动条：从锚点向右下落到文章右上角，宽度向左生长。 */
 .dshdc-tools {
   position: absolute; top: 0; right: 0; z-index: 2;
