@@ -370,7 +370,7 @@ function route(ctx, name, method, operation) {
 export function apply(ctx) {
   ctx.effect(() => {
     const disposers = [
-      route(ctx, 'status', 'GET', async () => ({ version: '0.1.4' })),
+      route(ctx, 'status', 'GET', async () => ({ version: '0.1.5' })),
 
       /** 读整个文件原文，供「复制到剪贴板」使用。读取不写盘，允许工作区外的文件。 */
       route(ctx, 'read', 'POST', async (body) => {

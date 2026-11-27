@@ -156,15 +156,7 @@ window.__ModuleLoader__.load({
 
     /** 组件级样式：跟随宿主主题 token，卸载即移除。 */
     const styles = `
-/* 浮动条：不占工具栏横向位置，视觉上落在正文右上角（工具栏下方一行）。 */
-.dshdc-tools {
-  position: relative; z-index: 2; transform: translateY(60px);
-  display: inline-flex; align-items: center; gap: 2px;
-  margin-right: 6px; padding: 1px 2px;
-  background: var(--dsw-alias-bg-layer-1);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
-}
+.dshdc-tools { display: inline-flex; align-items: center; gap: 2px; }
 .dshdc-btn {
   display: inline-flex; flex: none; align-items: center; justify-content: center;
   width: 28px; height: 28px; padding: 6px;
