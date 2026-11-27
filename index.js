@@ -167,15 +167,15 @@ async function resolveTarget(ctx, raw) {
 }
 
 /**
- * 找到包含该文件的已注册工作区根；不在任何工作区内时拒绝写入。
+ * 找到包含该文件的已注册工作区根；不在任何工作区内时拒绝读写。
  * @param {import('@deepseek-ai/cordis').Context} ctx - 插件上下文。
  * @param {string} absolutePath - 目标文件绝对路径。
  * @returns {string} 该文件所属的工作区根。
  */
-function writableRoot(ctx, absolutePath) {
+function workspaceRootOf(ctx, absolutePath) {
   const root = workspaceRoots(ctx).find((candidate) => within(absolutePath, candidate))
   if (root === undefined) {
-    throw new RequestError(403, 'OUTSIDE_WORKSPACE', '这个文件不在已注册的工作区内，拒绝写入')
+    throw new RequestError(403, 'OUTSIDE_WORKSPACE', '这个文件不在已注册的工作区内')
   }
   return root
 }
@@ -400,11 +400,12 @@ function route(ctx, name, method, operation) {
 export function apply(ctx) {
   ctx.effect(() => {
     const disposers = [
-      route(ctx, 'status', 'GET', async () => ({ version: '0.2.5' })),
+      route(ctx, 'status', 'GET', async () => ({ version: '0.2.6' })),
 
-      /** 读整个文件原文，供「复制到剪贴板」使用。读取不写盘，允许工作区外的文件。 */
+      /** 读整个文件原文，供「复制到剪贴板」使用；同样只允许工作区内的文件。 */
       route(ctx, 'read', 'POST', async (body) => {
         const { target, absolutePath } = await resolveTarget(ctx, body.path)
+        workspaceRootOf(ctx, absolutePath)
         const text = await readCurrent(ctx, target)
         if (text === null) throw new RequestError(404, 'NOT_FOUND', '文件不存在')
         return { path: absolutePath, text, bytes: Buffer.byteLength(text, 'utf8') }
@@ -417,7 +418,7 @@ export function apply(ctx) {
         if (Buffer.byteLength(body.text, 'utf8') > MAX_TEXT_BYTES) {
           throw new RequestError(413, 'TEXT_TOO_LARGE', '文本超过 8 MiB，暂不支持')
         }
-        const policy = writePolicy(ctx, writableRoot(ctx, absolutePath), body.sessionId)
+        const policy = writePolicy(ctx, workspaceRootOf(ctx, absolutePath), body.sessionId)
         const before = await readCurrent(ctx, target)
         try {
           await ctx.fs.writeText(target, body.text, undefined, undefined, policy)
@@ -437,7 +438,7 @@ export function apply(ctx) {
         const { target, absolutePath } = await resolveTarget(ctx, body.path)
         const entry = lastWrite.get(absolutePath)
         if (entry === undefined) return { empty: true }
-        const policy = writePolicy(ctx, writableRoot(ctx, absolutePath), body.sessionId)
+        const policy = writePolicy(ctx, workspaceRootOf(ctx, absolutePath), body.sessionId)
         const current = await readCurrent(ctx, target)
         const changedSince = current !== entry.after
         try {
@@ -467,7 +468,8 @@ export function apply(ctx) {
 
       /** 写系统剪贴板：页面 API 不可用时的回退路径。 */
       route(ctx, 'copy', 'POST', async (body) => {
-        const { target } = await resolveTarget(ctx, body.path)
+        const { target, absolutePath } = await resolveTarget(ctx, body.path)
+        workspaceRootOf(ctx, absolutePath)
         const text = await readCurrent(ctx, target)
         if (text === null) throw new RequestError(404, 'NOT_FOUND', '文件不存在')
         await writeClipboard(text)
