@@ -29,6 +29,8 @@ plugin_manager install_bundle <本目录绝对路径>
 - 单次文本上限 8 MiB；超出报错，不截断。
 - 剪贴板：页面 API 优先；桌面端权限被拒时回退到系统命令（macOS `pbpaste`/`pbcopy`、Windows PowerShell、Linux `wl-clipboard`/`xclip`/`xsel`）。
 
+粘贴时优先读取剪贴板的富文本 HTML 并转成 Markdown（类似 Typora 的粘贴），在 `.md` 文件上保留标题、列表、链接与表格结构；非 Markdown 文件仍写纯文本。
+
 细节和实现说明见 [`docs/DETAIL.md`](docs/DETAIL.md)。
 
 ## 结构
