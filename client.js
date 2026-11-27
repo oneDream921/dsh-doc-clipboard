@@ -608,14 +608,30 @@ window.__ModuleLoader__.load({
             setOffset((previous) => (previous === 0 ? previous : 0))
             return
           }
+          // 正文元素可能被预览重新挂载，换人时重新挂观察。
+          if (observer !== null && body !== observedBody) {
+            observedBody = body
+            observer.observe(body)
+          }
           const anchorRect = anchor.getBoundingClientRect()
           const bodyRect = body.getBoundingClientRect()
           const next = Math.max(0, Math.round(anchorRect.right - bodyRect.right))
           setOffset((previous) => (previous === next ? previous : next))
         }
-        measure()
-        const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null
+        let observedBody = null
+        let observer = null
+        const observeBody = () => {
+          if (observer === null || content === null) return
+          const body = content.firstElementChild ?? null
+          if (body === null || body === observedBody) return
+          observedBody = body
+          observer.observe(body)
+        }
+        observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => { observeBody(); measure() }) : null
+        // 关键：文件栏展开只让正文变窄、外层 row 不变宽，所以必须观察正文元素本身。
         if (observer !== null && content !== null) observer.observe(content)
+        observeBody()
+        measure()
         window.addEventListener("resize", measure)
         return () => {
           if (observer !== null) observer.disconnect()
