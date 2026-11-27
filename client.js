@@ -764,8 +764,7 @@ window.__ModuleLoader__.load({
             note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
             button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
             button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
-            button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))),
-)))
+            button('undo', t('undo'), t('undoHint'), () => { void undo() }, icons.undo))))
     }
 
     return {
