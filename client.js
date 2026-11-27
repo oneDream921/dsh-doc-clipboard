@@ -475,7 +475,7 @@ window.__ModuleLoader__.load({
 /* 浮动条：从锚点向右下落到文章右上角，宽度向左生长。 */
 .dshdc-tools {
   position: absolute; top: 0; right: 0; z-index: 2;
-  transform: translateY(46px);
+  transform: translateY(34px);
   display: inline-flex; align-items: center; gap: 2px;
   padding: 1px 2px; white-space: nowrap;
   background: var(--dsw-alias-bg-layer-1);
@@ -590,9 +590,38 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(null)
       const [note, setNote] = React.useState(null)
       const [pending, setPending] = React.useState(null)
+      const [offset, setOffset] = React.useState(0)
+      const anchorRef = React.useRef(null)
       const timer = React.useRef(0)
 
       React.useEffect(() => () => clearTimeout(timer.current), [])
+
+      // 跟随正文列右边缘：右侧文件栏展开时正文变窄，浮动条随之左移（自适应）。
+      React.useEffect(() => {
+        const anchor = anchorRef.current
+        if (anchor === null) return undefined
+        const previewRoot = anchor.closest("[data-textpreview-url]") ?? anchor.closest("[data-textpreview-state]") ?? anchor.parentElement?.parentElement ?? null
+        const content = previewRoot?.querySelector?.("[data-textpreview-content]") ?? null
+        const measure = () => {
+          const body = content?.firstElementChild ?? null
+          if (body === null) {
+            setOffset((previous) => (previous === 0 ? previous : 0))
+            return
+          }
+          const anchorRect = anchor.getBoundingClientRect()
+          const bodyRect = body.getBoundingClientRect()
+          const next = Math.max(0, Math.round(anchorRect.right - bodyRect.right))
+          setOffset((previous) => (previous === next ? previous : next))
+        }
+        measure()
+        const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null
+        if (observer !== null && content !== null) observer.observe(content)
+        window.addEventListener("resize", measure)
+        return () => {
+          if (observer !== null) observer.disconnect()
+          window.removeEventListener("resize", measure)
+        }
+      }, [])
 
       const announce = (kind, text) => {
         setNote({ kind, text })
@@ -679,8 +708,8 @@ window.__ModuleLoader__.load({
 
       return h(React.Fragment, null,
         h('style', { key: 'style' }, styles),
-        h('span', { className: 'dshdc-anchor', 'data-dshdc-anchor': 'true' },
-          h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true' },
+        h('span', { className: 'dshdc-anchor', 'data-dshdc-anchor': 'true', ref: anchorRef },
+          h('span', { className: 'dshdc-tools', 'data-dshdc-tools': 'true', style: { right: offset } },
             note !== null && h('span', { className: 'dshdc-note', 'data-kind': note.kind, role: 'status', 'aria-live': 'polite' }, note.text),
             button('copy', t('copy'), t('copyHint'), () => { void copy() }, icons.copy),
             button('paste', t('paste'), t('pasteHint'), () => { void paste() }, icons.paste),
